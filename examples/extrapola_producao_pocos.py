@@ -15,12 +15,13 @@ The workbook is expected to contain at least the following columns:
 - Cond (optional condensate factor applied to Qg)
 - Di
 - b
-- Modelo (optional: linear, smoothstep, assintótico or constante), L and k (optional)
+- Modelo (optional: linear, smoothstep, SmoothCon, assintótico or constante), L and k (optional)
 
 Qw is computed as Qw = Q * m / (1 - m), with Q = Qo for oil wells and Q = Qg for gas wells,
 where m is the Modelo curve evaluated with a = start date,
 b = last extrapolated month and amplitude L (k only for the asymptotic model).
-With the constante model, Qw = Q * L.
+With the constante model, Qw = Q * L. With SmoothCon, the input Qw value is added
+to the production calculated with the smoothstep model.
 Qcl is computed as Qcl = Qg * Cond for gas wells and is zero for oil wells.
 Qw and Qcl are exported in vazao_pocos; Qcl is also included in the fluid
 and operation concatenation sheets.
@@ -381,12 +382,14 @@ def decline_rate(qi: float, di: float, b: float, t_years: np.ndarray | float) ->
 
 
 def parse_water_model(value: object) -> str:
-    """Map the 'Modelo' cell to 'linear', 'smoothstep', 'asymptotic', 'constant' or '' when absent/unknown."""
+    """Map 'Modelo' to a supported water model, or '' when absent/unknown."""
     text = normalize_header(value)
     if text.startswith("lin"):
         return "linear"
     if text.startswith("const"):
         return "constant"
+    if text.startswith("smoothcon"):
+        return "smoothcon"
     if text.startswith(("smo", "suav")):
         return "smoothstep"
     if text.startswith(("assint", "asymp")):
@@ -430,7 +433,7 @@ def water_fraction(well: dict[str, Any], dates: np.ndarray) -> np.ndarray:
 
     model = well.get("modelo") or "linear"
     k = float(well.get("k", 0.0))
-    if model == "smoothstep":
+    if model in {"smoothstep", "smoothcon"}:
         values = curva_smoothstep(x, 0.0, b, L)
     elif model == "asymptotic" and not np.isclose(k, 0.0):
         values = curva_assintotica(x, 0.0, b, L, k)
@@ -440,14 +443,31 @@ def water_fraction(well: dict[str, Any], dates: np.ndarray) -> np.ndarray:
 
 
 def water_rate(well: dict[str, Any], q: np.ndarray, dates: np.ndarray) -> np.ndarray:
-    """Qw = Q*m/(1-m), with Q = Qo (oil) or Qg (gas, already in 10³ m3/dia).
+    """Calculate Qw for the selected water model.
 
-    The constant model is the exception: Qw = Q*L.
+    The constant model is Q*L. SmoothCon adds the input Qw to the smoothstep
+    result.
     """
     if well.get("modelo") == "constant":
         return np.asarray(q, dtype=float) * max(float(well.get("L", 0.0)), 0.0)
     m = water_fraction(well, dates)
-    return np.asarray(q, dtype=float) * m / (1.0 - m)
+    rate = np.asarray(q, dtype=float) * m / (1.0 - m)
+    if well.get("modelo") != "smoothcon":
+        return rate
+
+    input_rates = np.full(len(rate), float(well.get("qw", 0.0)), dtype=float)
+    resolved_dates = well.get("resolved_dates") or []
+    resolved_qw = well.get("resolved_qw") or []
+    if resolved_dates and len(resolved_dates) == len(resolved_qw):
+        resolved_dates = np.array(resolved_dates, dtype=object)
+        input_rates = np.asarray(
+            [
+                float(resolved_qw[max(bisect.bisect_right(resolved_dates, date_value) - 1, 0)])
+                for date_value in dates
+            ],
+            dtype=float,
+        )
+    return rate + input_rates
 
 
 def build_water_series(wells: list[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray]:
@@ -762,6 +782,7 @@ def resolve_duplicate_well_rows(
         selected_zona: list[str] = []
         selected_constante: list[float] = []
         selected_cond: list[float] = []
+        selected_qw: list[float] = []
 
         for date_value in common_dates:
             best_q = 0.0
@@ -805,6 +826,7 @@ def resolve_duplicate_well_rows(
                 selected_zona.append("")
                 selected_constante.append(0.0)
                 selected_cond.append(0.0)
+                selected_qw.append(0.0)
             else:
                 selected_categoria.append(str(rows[best_idx].get("categoria", "")))
                 selected_classe.append(str(rows[best_idx].get("classe", "")))
@@ -814,6 +836,7 @@ def resolve_duplicate_well_rows(
                     selected_cond.append(total_condensate_q / total_q)
                 else:
                     selected_cond.append(float(rows[best_idx].get("cond", 0.0)) if fluid == "gas" else 0.0)
+                selected_qw.append(float(rows[best_idx].get("qw", 0.0)))
 
         cumulative_points: list[float] = [0.0]
         for i in range(1, len(common_dates)):
@@ -857,6 +880,7 @@ def resolve_duplicate_well_rows(
             "resolved_zona": selected_zona,
             "resolved_constante": selected_constante,
             "resolved_cond": selected_cond,
+            "resolved_qw": selected_qw,
         }
 
         key = well_name
@@ -1877,12 +1901,11 @@ class ProductionDeclineApp:
             self._add_fluid_cumulative_sheet(workbook, wells_sorted)
             self._add_operation_flow_sheet(workbook, wells_sorted)
             self._add_operation_cumulative_sheet(workbook, wells_sorted)
+            self._add_class_fluid_cumulative_sheet(workbook, wells_sorted)
 
             for sheet_name, is_cumulative in (
                 ("vazao_conc_fluido", False),
                 ("acum_conc_fluido", True),
-                ("vazao_conc_operacao", False),
-                ("acum_conc_operacao", True),
             ):
                 add_unit_column(workbook[sheet_name], is_cumulative)
 
@@ -2233,61 +2256,87 @@ class ProductionDeclineApp:
         for idx, date_value in enumerate(dates):
             sheet.append([format_export_date(date_value), fluid_label("water")] + [float(water[b][idx]) for b in class_buckets])
 
-    def _add_operation_flow_sheet(self, workbook: Workbook, wells: list[dict[str, Any]]) -> None:
-        sheet = workbook.create_sheet("vazao_conc_operacao")
-        sheet.append(["Data", "Fluido", "Produzindo", "Intervenções", "Perfurações"])
-        operation_buckets = ("Produzindo", "Intervenções", "Perfurações")
+    def _add_class_fluid_cumulative_sheet(self, workbook: Workbook, wells: list[dict[str, Any]]) -> None:
+        """Cumulative production by class, with one adjacent block of class columns per fluid."""
+        sheet = workbook.create_sheet("acum_conc_classe_fluido")
+        class_buckets = ("PDP", "PDNP", "PUD", "5PRB", "6POS")
+        groups = {key: (fluid, source) for key, fluid, source in fluid_export_groups(wells)}
+        fluid_order = ("oil", "gas", "gasa", "gasn", "condensate")
 
-        for fluid_key, fluid, source_wells in fluid_export_groups(wells):
-            dates, operation_series = build_operation_flow_series(source_wells, fluid)
+        headers = ["Data"]
+        blocks = []
+        all_dates = set()
+        for fluid_key in fluid_order:
+            fluid, source_wells = groups[fluid_key]
+            dates, class_series = build_class_cumulative_series(source_wells, fluid)
+            unit = "10³ m³" if fluid_key in {"gas", "gasa", "gasn"} else "m³"
+            label = fluid_label(fluid_key)
+            headers.extend(f"Acumulada {bucket} - {label} ({unit})" for bucket in class_buckets)
+            values_by_date = {}
             for idx, date_value in enumerate(dates):
-                sheet.append([
-                    format_export_date(date_value),
-                    fluid_label(fluid_key),
-                    *(float(operation_series[bucket][idx]) for bucket in operation_buckets),
-                ])
+                values_by_date[date_value] = [
+                    float(class_series[bucket][idx]) if bucket in class_series and idx < len(class_series[bucket]) else 0.0
+                    for bucket in class_buckets
+                ]
+            all_dates.update(values_by_date)
+            blocks.append(values_by_date)
 
-        dates, water = build_water_bucket_series(
-            wells,
-            operation_buckets,
-            "operacao",
-            operation_bucket,
-            False,
-        )
-        for idx, date_value in enumerate(dates):
-            sheet.append([
-                format_export_date(date_value),
-                fluid_label("water"),
-                *(float(water[bucket][idx]) for bucket in operation_buckets),
-            ])
+        sheet.append(headers)
+        empty = [None] * len(class_buckets)
+        for date_value in sorted(all_dates):
+            row = [format_export_date(date_value)]
+            for values_by_date in blocks:
+                row.extend(values_by_date.get(date_value, empty))
+            sheet.append(row)
+
+    def _add_operation_flow_sheet(self, workbook: Workbook, wells: list[dict[str, Any]]) -> None:
+        self._add_operation_sheet(workbook, wells, cumulative=False)
 
     def _add_operation_cumulative_sheet(self, workbook: Workbook, wells: list[dict[str, Any]]) -> None:
-        sheet = workbook.create_sheet("acum_conc_operacao")
-        sheet.append(["Data", "Fluido", "Produzindo", "Intervenções", "Perfurações"])
+        self._add_operation_sheet(workbook, wells, cumulative=True)
+
+    def _add_operation_sheet(
+        self, workbook: Workbook, wells: list[dict[str, Any]], cumulative: bool
+    ) -> None:
+        sheet = workbook.create_sheet("acum_conc_operacao" if cumulative else "vazao_conc_operacao")
         operation_buckets = ("Produzindo", "Intervenções", "Perfurações")
-
-        for fluid_key, fluid, source_wells in fluid_export_groups(wells):
-            dates, operation_series = build_operation_cumulative_series(source_wells, fluid)
-            for idx, date_value in enumerate(dates):
-                sheet.append([
-                    format_export_date(date_value),
-                    fluid_label(fluid_key),
-                    *(float(operation_series[bucket][idx]) for bucket in operation_buckets),
-                ])
-
-        dates, water = build_water_bucket_series(
-            wells,
-            operation_buckets,
-            "operacao",
-            operation_bucket,
-            True,
+        series_builder = build_operation_cumulative_series if cumulative else build_operation_flow_series
+        groups = fluid_export_groups(wells)
+        fluid_series = [
+            (fluid_key, *series_builder(source_wells, fluid))
+            for fluid_key, fluid, source_wells in groups
+        ]
+        water_dates, water = build_water_bucket_series(
+            wells, operation_buckets, "operacao", operation_bucket, cumulative
         )
-        for idx, date_value in enumerate(dates):
-            sheet.append([
-                format_export_date(date_value),
-                fluid_label("water"),
-                *(float(water[bucket][idx]) for bucket in operation_buckets),
-            ])
+        fluid_series.append(("water", water_dates, water))
+
+        headers = ["Data"]
+        rows_by_fluid = []
+        all_dates = set()
+        for fluid_key, dates, series in fluid_series:
+            label = fluid_label(fluid_key)
+            headers.extend(f"{column} - {label}" for column in (
+                "Fluido", *operation_buckets, "Total", "Unidade"
+            ))
+            values_by_date = {
+                date_value: [float(series[bucket][idx]) for bucket in operation_buckets]
+                for idx, date_value in enumerate(dates)
+            }
+            all_dates.update(values_by_date)
+            unit = "10³ m³" if fluid_key in {"gas", "gasa", "gasn"} else "m³"
+            if not cumulative:
+                unit += "/dia"
+            rows_by_fluid.append((label, unit, values_by_date))
+
+        sheet.append(headers)
+        for date_value in sorted(all_dates):
+            row = [format_export_date(date_value)]
+            for label, unit, values_by_date in rows_by_fluid:
+                values = values_by_date.get(date_value)
+                row.extend([label, *values, sum(values), unit] if values is not None
+                           else [label, None, None, None, None, unit])
+            sheet.append(row)
 
     def plot_water(self, fluid_filter: str, cumulative: bool) -> None:
         """Plot Qw (or its cumulative Wp) for the wells of the selected fluid."""

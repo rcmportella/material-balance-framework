@@ -6,12 +6,18 @@ import subprocess
 import sys
 import tempfile
 import tkinter as tk
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tkinter import messagebox, ttk
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+IS_FROZEN = bool(getattr(sys, 'frozen', False))
+PROJECT_ROOT = (
+    Path(sys.executable).resolve().parent
+    if IS_FROZEN
+    else Path(__file__).resolve().parent
+)
 
 
 @dataclass(frozen=True)
@@ -23,40 +29,40 @@ class Application:
 
 
 def get_applications(project_root: Path = PROJECT_ROOT) -> tuple[Application, ...]:
-    python = sys.executable
-    examples = project_root / 'examples'
+    launcher = Path(sys.executable) if IS_FROZEN else Path(__file__).resolve()
+    prefix = (str(launcher),) if IS_FROZEN else (sys.executable, str(launcher))
     return (
         Application(
             'oil_balance', 'Oil Material Balance', 'Reservoir & PVT',
-            (python, '-m', 'material_balance.oil_material_balance_app'),
+            (*prefix, '--app', 'oil_balance'),
         ),
         Application(
             'gas_pz', 'Gas P/Z Analysis', 'Reservoir & PVT',
-            (python, '-m', 'material_balance.gas_pz_app'),
+            (*prefix, '--app', 'gas_pz'),
         ),
         Application(
             'pvt_table', 'PVT Table Generator', 'Reservoir & PVT',
-            (python, '-m', 'material_balance.PVT_table'),
+            (*prefix, '--app', 'pvt_table'),
         ),
         Application(
             'relative_permeability', 'Relative Permeability (Corey)', 'Reservoir & PVT',
-            (python, '-m', 'material_balance.relative_permeability_app'),
+            (*prefix, '--app', 'relative_permeability'),
         ),
         Application(
             'initial_conditions', 'Initial Pressure & Temperature', 'Reservoir & PVT',
-            (python, '-m', 'material_balance.initial_conditions_app'),
+            (*prefix, '--app', 'initial_conditions'),
         ),
         Application(
             'production_decline', 'Production Decline', 'Well Production',
-            (python, str(examples / 'extrapola_producao_pocos.py')),
+            (*prefix, '--app', 'production_decline'),
         ),
         Application(
             'well_production', 'Well Production Viewer', 'Well Production',
-            (python, str(examples / 'plota_producao_pocos.py')),
+            (*prefix, '--app', 'well_production'),
         ),
         Application(
             'reschedule_operations', 'Operations Scheduler', 'Well Production',
-            (python, str(examples / 'reorganiza_operacoes.py')),
+            (*prefix, '--app', 'reschedule_operations'),
         ),
     )
 
@@ -224,7 +230,51 @@ class ApplicationLauncher:
         self.root.destroy()
 
 
+def run_application(key: str) -> None:
+    if key == 'oil_balance':
+        from material_balance.oil_material_balance_app import main
+    elif key == 'gas_pz':
+        from material_balance.gas_pz_app import main
+    elif key == 'pvt_table':
+        from material_balance.PVT_table import main
+    elif key == 'relative_permeability':
+        from material_balance.relative_permeability_app import main
+    elif key == 'initial_conditions':
+        from material_balance.initial_conditions_app import main
+    elif key == 'production_decline':
+        from examples.extrapola_producao_pocos import main
+    elif key == 'well_production':
+        from examples.plota_producao_pocos import main
+    elif key == 'reschedule_operations':
+        from examples.reorganiza_operacoes import main
+    else:
+        raise ValueError(f'Unknown application: {key}')
+    sys.argv = [sys.argv[0]]
+    main()
+
+
+def parse_application_argument(arguments: Sequence[str]) -> str | None:
+    if not arguments:
+        return None
+    if len(arguments) == 2 and arguments[0] == '--app':
+        return arguments[1]
+    raise ValueError('Usage: Petroleum_Engineering_Apps [--app APPLICATION_KEY]')
+
+
 def main() -> None:
+    try:
+        application_key = parse_application_argument(sys.argv[1:])
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(2) from error
+    if application_key is not None:
+        try:
+            run_application(application_key)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            raise SystemExit(2) from error
+        return
+
     root = tk.Tk()
     ApplicationLauncher(root)
     root.mainloop()

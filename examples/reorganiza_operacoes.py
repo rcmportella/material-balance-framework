@@ -155,6 +155,10 @@ class App(tk.Tk):
             f"Anos utilizados: {years[0]}–{years[-1]}.\nArquivo salvo em:\n{self.out_var.get()}")
 
 
-if __name__ == '__main__':
+def main() -> None:
     App().mainloop()
+
+
+if __name__ == '__main__':
+    main()
 

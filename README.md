@@ -90,6 +90,29 @@ python Petroleum_Engineering_Apps.py
 
 The launcher opens the Oil Material Balance, Gas P/Z Analysis, PVT Table Generator, Corey Relative Permeability, Initial Pressure & Temperature, Production Decline, and Well Production Viewer applications. Each tool opens in its own window; closing the launcher also closes the applications it started.
 
+### Standalone Windows application
+
+The complete workbench can be distributed without requiring Python on the target
+computer. Create the Windows build with:
+
+```powershell
+python -m pip install -r requirements.txt
+pyinstaller --noconfirm --clean PetroleumEngineeringWorkbench.spec
+```
+
+Distribute the entire `dist\PetroleumEngineeringWorkbench` directory (or archive
+it as a ZIP). The user opens `PetroleumEngineeringWorkbench.exe`; Python and all
+runtime packages are included in that directory. The build is Windows-specific,
+so it must be produced on Windows.
+
+The **Build Windows standalone** GitHub Actions workflow can also build the ZIP
+manually from the Actions tab. A push of a `v*` tag triggers the same artifact
+build. The generated ZIP is available from the workflow run's artifacts.
+
+The PVT Table Generator uses **Sutton + Dranchuk-Abou-Kassem (DAK)** by
+default for gas \(Z\). A selector in the interface also preserves the
+Hall-Yarborough correlation for legacy comparisons.
+
 ### Gas P/Z Analysis
 
 The Gas P/Z Analysis app reads a production-history CSV with `time`, `Gp`, and `pressure` columns. Use **Save inputs...** and **Load inputs...** to store or restore the CSV path, reservoir temperature, gas specific gravity, and optional final reservoir pressure in a JSON settings file.
@@ -366,11 +389,24 @@ The output workbook includes:
 - `vazao_pocos`
 - `acumulada_pocos`
 - `vazao_conc_fluido`
+- `vazao_conc_operacao`
 - `vazao_conc_categoria`
 - `vazao_conc_classe`
 - `acum_conc_fluido`
+- `acum_conc_operacao`
+- `acum_conc_classe_fluido`
 - `acum_conc_categoria`
 - `acum_conc_classe`
+
+`vazao_conc_operacao` and `acum_conc_operacao` have one date column and
+adjacent blocks for gas, associated gas, non-associated gas, oil, condensate,
+and water. Each block contains the fluid, Produzindo, Intervenções, Perfurações,
+their total, and the unit. Dates are aligned across fluids; values are blank
+where a fluid has no corresponding date.
+
+`acum_conc_classe_fluido` has one date column followed by adjacent blocks of
+cumulative PDP, PDNP, PUD, 5PRB and 6POS columns for oil, total gas, associated
+gas, non-associated gas, and condensate (fluid and unit in each header).
 
 `acum_conc_categoria` is exported in wide format:
 

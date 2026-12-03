@@ -2,7 +2,10 @@ import sys
 import unittest
 from pathlib import Path
 
-from Petroleum_Engineering_Apps import get_applications
+from Petroleum_Engineering_Apps import (
+    get_applications,
+    parse_application_argument,
+)
 
 
 class ApplicationLauncherTests(unittest.TestCase):
@@ -19,20 +22,35 @@ class ApplicationLauncherTests(unittest.TestCase):
                 'Initial Pressure & Temperature',
                 'Production Decline',
                 'Well Production Viewer',
+                'Operations Scheduler',
             ],
         )
-        self.assertTrue(all(application.command[0] == sys.executable for application in applications))
+        self.assertTrue(
+            all(application.command[:2] == (
+                sys.executable,
+                str(Path(__file__).resolve().parent / 'Petroleum_Engineering_Apps.py'),
+            ) for application in applications)
+        )
 
-    def test_example_application_scripts_exist(self):
+    def test_catalog_uses_internal_application_dispatch(self):
         applications = get_applications(Path(__file__).resolve().parent)
-        example_commands = [
-            application.command[-1]
-            for application in applications
-            if application.category == 'Well Production'
-        ]
 
-        self.assertEqual(len(example_commands), 2)
-        self.assertTrue(all(Path(command).is_file() for command in example_commands))
+        self.assertEqual(
+            [application.command[-1] for application in applications],
+            [application.key for application in applications],
+        )
+        self.assertTrue(
+            all(application.command[-2] == '--app' for application in applications)
+        )
+
+    def test_parse_application_argument(self):
+        self.assertIsNone(parse_application_argument([]))
+        self.assertEqual(
+            parse_application_argument(['--app', 'oil_balance']),
+            'oil_balance',
+        )
+        with self.assertRaisesRegex(ValueError, 'Usage:'):
+            parse_application_argument(['--unknown'])
 
 
 if __name__ == '__main__':

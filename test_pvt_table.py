@@ -7,6 +7,30 @@ from material_balance.pvt_properties import CorrelationsPVT
 
 
 class PVTTableTests(unittest.TestCase):
+    def test_sutton_dak_matches_reference_case(self):
+        z = CorrelationsPVT.gas_z_factor_dak(140.0, 355.15, 0.8)
+        bg = CorrelationsPVT.gas_Bg(140.0, 355.15, z)
+
+        self.assertAlmostEqual(z, 0.822329, places=6)
+        self.assertAlmostEqual(bg, 0.00735, places=5)
+
+    def test_hall_yarborough_remains_available(self):
+        results = calculate_pvt_table(
+            temperature_c=82.0,
+            pressure_min=139.0,
+            pressure_max=141.0,
+            bubble_point_pressure=140.0,
+            API=35.0,
+            gamma_g=0.8,
+            point_count=3,
+            z_correlation="hall_yarborough",
+        )
+
+        expected = CorrelationsPVT.gas_z_factor_hall_yarborough(
+            140.0, 355.15, 0.8
+        )
+        self.assertAlmostEqual(float(results["Z"][1]), expected)
+
     def test_undersaturated_oil_viscosity_uses_beggs_robinson_extension(self):
         bubble_point_pressure = 140.0
         results = calculate_pvt_table(

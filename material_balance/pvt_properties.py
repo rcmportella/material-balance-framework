@@ -6,6 +6,7 @@ required for material balance calculations.
 """
 
 import numpy as np
+import math
 from typing import Optional, Tuple
 from dataclasses import dataclass
 from .units import UnitSystem, UnitConverter
@@ -226,6 +227,108 @@ class CorrelationsPVT:
         
         z = A / y
         return z
+
+    @staticmethod
+    def gas_pseudocritical_sutton(gamma_g: float) -> tuple[float, float]:
+        """Return pseudo-critical pressure (psia) and temperature (°R)."""
+        pressure_pc = 756.8 - 131.0 * gamma_g - 3.6 * gamma_g**2
+        temperature_pc = 169.2 + 349.5 * gamma_g - 74.0 * gamma_g**2
+        return pressure_pc, temperature_pc
+
+    @staticmethod
+    def gas_z_factor_dak(P: float, T: float, gamma_g: float) -> float:
+        """Calculate Z with Sutton pseudocritical properties and the DAK EOS."""
+        if P <= 0 or T <= 0 or gamma_g <= 0:
+            raise ValueError("P, T and gamma_g must be greater than zero.")
+
+        pressure_psia = P * 14.2233
+        temperature_rankine = T * 1.8
+        pressure_pc, temperature_pc = CorrelationsPVT.gas_pseudocritical_sutton(
+            gamma_g
+        )
+        pressure_pr = pressure_psia / pressure_pc
+        temperature_pr = temperature_rankine / temperature_pc
+        coefficients = (
+            0.3265,
+            -1.0700,
+            -0.5339,
+            0.01569,
+            -0.05165,
+            0.5475,
+            -0.7361,
+            0.1844,
+            0.1056,
+            0.6134,
+            0.7210,
+        )
+        (
+            a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11
+        ) = coefficients
+
+        def eos_z(reduced_density: float) -> float:
+            return (
+                1.0
+                + (
+                    a1
+                    + a2 / temperature_pr
+                    + a3 / temperature_pr**3
+                    + a4 / temperature_pr**4
+                    + a5 / temperature_pr**5
+                ) * reduced_density
+                + (
+                    a6
+                    + a7 / temperature_pr
+                    + a8 / temperature_pr**2
+                ) * reduced_density**2
+                - a9
+                * (
+                    a7 / temperature_pr
+                    + a8 / temperature_pr**2
+                ) * reduced_density**5
+                + a10
+                * (1.0 + a11 * reduced_density**2)
+                * (reduced_density**2 / temperature_pr**3)
+                * math.exp(-a11 * reduced_density**2)
+            )
+
+        def residual(reduced_density: float) -> float:
+            return (
+                0.27
+                * pressure_pr
+                / (reduced_density * temperature_pr)
+                - eos_z(reduced_density)
+            )
+
+        lower = 1e-8
+        upper = 5.0
+        roots: list[tuple[float, float]] = []
+        previous = lower
+        previous_residual = residual(previous)
+        for step in range(1, 1001):
+            current = 0.001 + step * (upper - 0.001) / 1000
+            current_residual = residual(current)
+            if previous_residual * current_residual <= 0:
+                left, right = previous, current
+                for _ in range(80):
+                    midpoint = (left + right) / 2.0
+                    if residual(left) * residual(midpoint) <= 0:
+                        right = midpoint
+                    else:
+                        left = midpoint
+                density = (left + right) / 2.0
+                roots.append((density, eos_z(density)))
+                break
+            previous = current
+            previous_residual = current_residual
+
+        if not roots:
+            raise ValueError(
+                "The Sutton + DAK correlation did not converge for these conditions."
+            )
+        _, z = roots[0]
+        if not math.isfinite(z) or z <= 0:
+            raise ValueError("The Sutton + DAK correlation returned an invalid Z.")
+        return z
     
     @staticmethod
     def gas_Bg(P: float, T: float, z: float) -> float:
@@ -240,9 +343,8 @@ class CorrelationsPVT:
         Returns:
             Bg: Gas formation volume factor (m3/m3 std)
         """
-        # Bg = z * R * T / P, where R = 0.00829 for metric units (m3·kgf/cm2)/(mol·K)
-        # At standard conditions: P_sc = 1.0332 kgf/cm2, T_sc = 288.15 K
-        Bg = 0.00351 * z * T / P  # Simplified coefficient for metric units
+        standard_condition_factor = 1.033 / 293.15
+        Bg = standard_condition_factor * z * T / P
         return Bg
 
     @staticmethod

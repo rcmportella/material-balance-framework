@@ -38,6 +38,7 @@ def calculate_pvt_table(
     API: float,
     gamma_g: float,
     point_count: int = 25,
+    z_correlation: str = "sutton_dak",
 ) -> dict[str, np.ndarray]:
     """Calculate pressure-dependent PVT properties at a fixed temperature."""
     if temperature_c <= -273.15:
@@ -75,9 +76,16 @@ def calculate_pvt_table(
     )
 
     for index, pressure in enumerate(pressures):
-        z = CorrelationsPVT.gas_z_factor_hall_yarborough(
-            pressure, temperature_k, gamma_g
-        )
+        if z_correlation == "sutton_dak":
+            z = CorrelationsPVT.gas_z_factor_dak(
+                pressure, temperature_k, gamma_g
+            )
+        elif z_correlation == "hall_yarborough":
+            z = CorrelationsPVT.gas_z_factor_hall_yarborough(
+                pressure, temperature_k, gamma_g
+            )
+        else:
+            raise ValueError(f"Unknown Z correlation: {z_correlation}")
         bg = CorrelationsPVT.gas_Bg(pressure, temperature_k, z)
         mu_g = CorrelationsPVT.gas_viscosity_lee_gonzalez_eakin(
             pressure, temperature_k, gamma_g, z
@@ -257,9 +265,14 @@ class PVTTableApp:
         self.root.minsize(980, 680)
         self.results: dict[str, np.ndarray] | None = None
         self.display_results: dict[str, np.ndarray] | None = None
-        self.input_values: dict[str, float | int] = {}
+        self.input_values: dict[str, float | int | str] = {}
         self.unit_system = tk.StringVar(value="METRIC")
         self.unit_system_at_calc = "METRIC"
+        self.z_correlation = tk.StringVar(value="Sutton + DAK (padrão)")
+        self.z_correlation_labels = {
+            "Sutton + DAK (padrão)": "sutton_dak",
+            "Hall-Yarborough": "hall_yarborough",
+        }
 
         self._build_controls()
         self._build_plot_area()
@@ -333,6 +346,23 @@ class PVTTableApp:
             controls,
             text="As viscosidades são sempre expressas em cP. Densidades (API, gamma_g) não são afetadas.",
         ).grid(row=6, column=2, columnspan=2, padx=8, pady=(0, 8), sticky=tk.W)
+        z_frame = ttk.LabelFrame(controls, text="Correlação para Z e Bg")
+        z_frame.grid(
+            row=7, column=0, columnspan=4, padx=8, pady=(0, 8), sticky=tk.EW
+        )
+        ttk.Label(z_frame, text="Método:").pack(side=tk.LEFT, padx=(8, 4), pady=4)
+        z_selector = ttk.Combobox(
+            z_frame,
+            textvariable=self.z_correlation,
+            values=tuple(self.z_correlation_labels),
+            state="readonly",
+            width=32,
+        )
+        z_selector.pack(side=tk.LEFT, padx=4, pady=4)
+        ttk.Label(
+            z_frame,
+            text="Sutton calcula os pseudocríticos; DAK resolve o fator Z.",
+        ).pack(side=tk.LEFT, padx=8, pady=4)
         self._on_unit_system_change()
 
     def _on_unit_system_change(self) -> None:
@@ -388,6 +418,7 @@ class PVTTableApp:
         try:
             values = self._read_inputs()
             unit_system = self.unit_system.get()
+            z_correlation = self.z_correlation_labels[self.z_correlation.get()]
             self.results = calculate_pvt_table(
                 temperature_c=temperature_to_internal(float(values["temperature"]), unit_system),
                 pressure_min=pressure_to_internal(float(values["pressure_min"]), unit_system),
@@ -398,18 +429,23 @@ class PVTTableApp:
                 API=float(values["API"]),
                 gamma_g=float(values["gamma_g"]),
                 point_count=int(values["point_count"]),
+                z_correlation=z_correlation,
             )
         except (ValueError, OverflowError, ZeroDivisionError) as error:
             messagebox.showerror("Dados inválidos", str(error), parent=self.root)
             return
 
         self.input_values = values
+        self.input_values["z_correlation"] = self.z_correlation.get()
         self.unit_system_at_calc = unit_system
         self.display_results = convert_results_for_display(self.results, unit_system)
         self._update_plots()
         self.export_button.configure(state=tk.NORMAL)
         self.export_opm_button.configure(state=tk.NORMAL)
-        self.status.set(f"Tabela criada com {len(self.results['pressure'])} pontos. Z foi armazenado internamente.")
+        self.status.set(
+            f"Tabela criada com {len(self.results['pressure'])} pontos usando "
+            f"{self.z_correlation.get()}. Z foi armazenado internamente."
+        )
 
     def _update_plots(self) -> None:
         assert self.display_results is not None
@@ -496,6 +532,7 @@ class PVTTableApp:
         for key, label in parameter_labels.items():
             parameters.append([label, self.input_values[key]])
         parameters.append(["Sistema de unidades", self.unit_system_at_calc])
+        parameters.append(["Correlação de Z", self.input_values["z_correlation"]])
         parameters.column_dimensions["A"].width = 34
         parameters.column_dimensions["B"].width = 18
 

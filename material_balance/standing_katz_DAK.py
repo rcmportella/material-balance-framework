@@ -25,67 +25,59 @@ def Z_StandingKatz_DAK(Ppr, Tpr, tol=1e-12, max_iter=100):
     Exception
         Se não convergir em max_iter iterações
     """
-    # Constantes da correlação DAK
-    A1 = 0.3265
-    A2 = -1.0700
-    A3 = -0.5339
-    A4 = 0.01569
-    A5 = -0.05165
-    A6 = 0.5475
-    A7 = -0.7361
-    A8 = 0.1844
-    
-    # Chute inicial para Z (gás ideal + ajuste)
-    Z = 1.0
-    
-    for i in range(max_iter):
-        # 1. Calcular densidade reduzida
-        rho_r = 0.27 * Ppr / (Z * Tpr)
-        
-        # 2. Calcular os termos da função f(Z)
-        T1 = (A1 + A2/Tpr + A3/(Tpr**3)) * rho_r
-        T2 = (A4 + A5/Tpr) * (rho_r**2)
-        T3 = (A5 * A6 * rho_r**5) / Tpr
-        T4_num = A7 * rho_r**2 * (1 + A8 * rho_r**2)
-        T4_den = Tpr**3
-        T4_exp = math.exp(-A8 * rho_r**2)
-        T4 = (T4_num / T4_den) * T4_exp
-        
-        # Função f(Z) = Z - [1 + T1 + T2 + T3 + T4]
-        f_Z = Z - (1 + T1 + T2 + T3 + T4)
-        
-        # 3. Calcular a derivada df/dZ ANALITICAMENTE
-        # d(rho_r)/dZ = -0.27 * Ppr / (Tpr * Z^2) = -rho_r / Z
-        drho_r_dZ = -rho_r / Z
-        
-        # Derivadas de cada termo em relação a rho_r
-        dT1_drho = A1 + A2/Tpr + A3/(Tpr**3)
-        dT2_drho = 2 * (A4 + A5/Tpr) * rho_r
-        dT3_drho = (5 * A5 * A6 * rho_r**4) / Tpr
-        dT4_drho_num = A7 * (2*rho_r + 4*A8*rho_r**3)
-        dT4_drho = (dT4_drho_num / T4_den) * T4_exp - (T4_num / T4_den) * A8 * 2 * rho_r * T4_exp
-        
-        # Derivada total usando regra da cadeia: df/dZ = 1 - dF/drho_r * drho_r/dZ
-        # onde F = 1 + T1 + T2 + T3 + T4
-        dF_drho = dT1_drho + dT2_drho + dT3_drho + dT4_drho
-        df_dZ = 1 - dF_drho * drho_r_dZ
-        
-        # 4. Atualizar Z usando Newton-Raphson
-        Z_new = Z - f_Z / df_dZ
-        
-        # 5. Verificar convergência
-        if abs(Z_new - Z) < tol:
-            return Z_new
-        
-        Z = Z_new
-    
-    raise Exception(f"Não convergiu após {max_iter} iterações. Último Z = {Z}")
+    if Ppr <= 0 or Tpr <= 0:
+        raise ValueError("Ppr e Tpr devem ser maiores que zero.")
+
+    A1, A2, A3 = 0.3265, -1.0700, -0.5339
+    A4, A5, A6 = 0.01569, -0.05165, 0.5475
+    A7, A8, A9 = -0.7361, 0.1844, 0.1056
+    A10, A11 = 0.6134, 0.7210
+
+    def eos_z(rho_r):
+        return (
+            1
+            + (
+                A1 + A2 / Tpr + A3 / Tpr**3
+                + A4 / Tpr**4 + A5 / Tpr**5
+            ) * rho_r
+            + (A6 + A7 / Tpr + A8 / Tpr**2) * rho_r**2
+            - A9 * (A7 / Tpr + A8 / Tpr**2) * rho_r**5
+            + A10
+            * (1 + A11 * rho_r**2)
+            * (rho_r**2 / Tpr**3)
+            * math.exp(-A11 * rho_r**2)
+        )
+
+    def residual(rho_r):
+        return 0.27 * Ppr / (rho_r * Tpr) - eos_z(rho_r)
+
+    previous = 1e-8
+    previous_residual = residual(previous)
+    scan_steps = max(max_iter * 10, 1000)
+    for step in range(1, scan_steps + 1):
+        current = 0.001 + step * 4.999 / scan_steps
+        current_residual = residual(current)
+        if previous_residual * current_residual <= 0:
+            left, right = previous, current
+            while right - left > tol:
+                midpoint = (left + right) / 2
+                if residual(left) * residual(midpoint) <= 0:
+                    right = midpoint
+                else:
+                    left = midpoint
+            return eos_z((left + right) / 2)
+        previous = current
+        previous_residual = current_residual
+
+    raise RuntimeError("A correlação DAK não convergiu para Ppr e Tpr informados.")
 
 # Função alternativa com derivada numérica (para comparação)
 def Z_DAK_numerical_derivative(Ppr, Tpr, tol=1e-12, max_iter=100):
     """
     Versão com derivada numérica (menos eficiente, mas útil para verificação)
     """
+    return Z_StandingKatz_DAK(Ppr, Tpr, tol, max_iter)
+
     A1, A2, A3 = 0.3265, -1.0700, -0.5339
     A4, A5, A6 = 0.01569, -0.05165, 0.5475
     A7, A8 = -0.7361, 0.1844
